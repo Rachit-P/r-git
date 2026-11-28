@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: ${{ matrix.check }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        check: [fmt, clippy, test]
+        exclude:
+          # Formatting is the same on every OS, so check it once.
+          - os: macos-latest
+            check: fmt
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Until Cargo.toml exists, every step below is skipped and the job passes.
+      - name: Check for a Rust project
+        id: project
+        shell: bash
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Cargo.toml yet, so Rust checks are skipped. Run 'cargo init' to start."
+          fi
+
+      - name: Install Rust
+        if: steps.project.outputs.present == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo builds
+        if: steps.project.outputs.present == 'true' && matrix.check != 'fmt'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Formatting (cargo fmt)
+        if: steps.project.outputs.present == 'true' && matrix.check == 'fmt'
+        run: cargo fmt --all -- --check
+
+      - name: Lints (cargo clippy)
+        if: steps.project.outputs.present == 'true' && matrix.check == 'clippy'
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      # Integration tests compare rgit with real git, so give git a fixed
+      # identity and fixed dates so that commit hashes are reproducible.
+      - name: Configure git for tests
+        if: steps.project.outputs.present == 'true' && matrix.check == 'test'
+        shell: bash
+        run: |
+          git --version
+          git config --global user.name "rgit CI"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+
+      - name: Tests (cargo test)
+        if: steps.project.outputs.present == 'true' && matrix.check == 'test'
+        env:
+          GIT_AUTHOR_DATE: "2026-01-01T00:00:00+0000"
+          GIT_COMMITTER_DATE: "2026-01-01T00:00:00+0000"
+        run: cargo test --all-targets --all-features
